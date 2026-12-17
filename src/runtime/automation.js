@@ -17,6 +17,7 @@ function anyMember(s,name){
   return {name:String(name),modes:meta._any.modes,params:meta._any.params};
 }
 function member(o,name,mode){const s=state(o);let m=s.members.get(String(name).toLowerCase());if(!m)m=anyMember(s,name);if(!nameOK(name)||!m||mode&&!m.modes.includes(mode))throw new VBError('Automation member or invocation mode not supported: '+name,438);return {s,m};}
+export function automationHasMember(o,name){return state(o).members.has(String(name).toLowerCase());}
 export function automationDefaultName(o){return state(o).defaultMember;}
 export async function automationInvoke(o,name,mode,args=[]){
   const {s,m}=member(o,name,mode);if(args.length>65)throw new VBError('Too many Automation arguments',450);

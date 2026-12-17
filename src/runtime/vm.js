@@ -7,7 +7,7 @@ import {ArrayLeaseScope,inheritArrayOwners,closeArrayEnumeration,closeArrayEnume
 import {VBScalar,SCALAR_TYPES,recordField,printScalar,unbox,tagScalar,scalarType,storageScalar,readScalar,literalScalar,signedLiteralScalar} from './values.js';
 import {RuntimeDebugger,StopExecution,isSequencePoint,statementIndex,immediateStatements} from './debug-control.js';
 import {VBWin32Bridge} from './win32.js';
-import {isAutomationObject,automationDefaultName,automationMember,automationReference,automationInvoke,automationEnumerate,automationSubscribe} from './automation.js';
+import {isAutomationObject,automationDefaultName,automationMember, automationHasMember,automationReference,automationInvoke,automationEnumerate,automationSubscribe} from './automation.js';
 import {propertyReference} from './property-reference.js';
 import {executeRedim} from './redim.js';
 import {createArrayCell,createRecordCell,procedureResult} from './procedure-storage.js';
@@ -185,9 +185,18 @@ export class VirtualMachine extends Signal {
     }finally{leases.release();}
   }
   async evalBounds(bounds,frame){const result=[];for(const [lo,hi]of bounds)result.push([lo?numeric(await this.evaluateScalar(lo,frame)):frame.module.optionBase,numeric(await this.evaluateScalar(hi,frame))]);return result;}
-  async start({breakOnEntry=false,runToCursor=null}={}) {
+  async start({breakOnEntry=false,runToCursor=null,entry=null}={}) {
     if(this.immediateContext)throw new VBError('Reset design-mode Immediate before starting the project',5);
     try { if(runToCursor)this.runTarget=this.breakpointLocation(runToCursor.module,runToCursor.line,runToCursor.column??null);await this.initialize();this.setState('running');this.lastYield=performance.now();if(breakOnEntry)this.stepMode={mode:'into',depth:0};
+      // A trusted host may explicitly start a public standard-module Sub,
+      // rather than running Sub Main or starting Forms. This path does not
+      // fire startup/form/document events.
+      if(entry){
+        const instance=this.instances.get(lower(entry.module||'')),proc=instance?.module.procedures.get(lower(entry.procedure||''));
+        if(instance?.module.kind!=='module'||!proc||proc.kind!=='sub'||proc.scope==='private'||proc.external||proc.params.length||instance.module.optionPrivate)
+          throw new VBError('Public zero-argument startup procedure was not found',35);
+        await this.callProcedure(instance,proc,[]);return;
+      }
       for(const instance of this.instances.values()){const init=this.formProcedure(instance,'initialize');if(init)await this.callProcedure(instance,init,[]);}
       const name=lower(this.program.startup||'');let instance=this.instances.get(name);
       if(instance?.module.kind==='form'){await this.showForm(instance);return;}
@@ -218,7 +227,7 @@ export class VirtualMachine extends Signal {
   }
   requestUnload(instance){if(this.state==='stopped')return Promise.resolve();return new Promise(resolve=>{this.eventQueue.push({action:()=>this.unloadForm(instance,0),resolve,key:'unload:'+instance.module.name});this.processEvents();});}
   async doEvents(){await new Promise(resolve=>setTimeout(resolve,0));for(let i=0;i<32&&this.eventQueue.length&&this.state==='running';i++)await this.runQueuedEvent(this.eventQueue.shift());return [...this.formInstances].filter(i=>i.loaded).length;}
-  async createObject(name,frame=this.currentFrame){if(this.automation?.has(name))return this.automation.create(name);const key=lower(name);if(key==='collection')return new VBCollection();if(key==='scripting.dictionary'||key==='dictionary')return new VBDictionary();if(key==='scripting.filesystemobject')return this.fs.fso();const dataObject=this.data.createObject(name);if(dataObject)return dataObject;const module=this.program.modules.get(key);if(module){if(module.form?.type==='MDIForm')throw new VBError('An MDI Form cannot be created with New',360);const instance=new VBInstance(module);if(module.form)await this.attachForm(instance);await this.initializeFields(instance);const init=module.form?this.formProcedure(instance,'initialize'):module.procedures.get('class_initialize');if(init)await this.callProcedure(instance,init,[]);return instance;}throw new VBError(`ActiveX component cannot create object in browser runtime: ${name}`,429);}
+  async createObject(name,frame=this.currentFrame){if(this.automation?.has(name))return this.automation.create(name);const key=lower(name);if(key==='collection')return new VBCollection();if(key==='scripting.dictionary'||key==='dictionary')return new VBDictionary();if(key==='scripting.filesystemobject')return this.fs.fso();const dataObject=this.data.createObject(name);if(dataObject)return dataObject;const module=this.program.modules.get(key);if(module){if(module.kind==='document')throw new VBError('A document module cannot be instantiated',429);if(module.form?.type==='MDIForm')throw new VBError('An MDI Form cannot be created with New',360);const instance=new VBInstance(module);if(module.form)await this.attachForm(instance);await this.initializeFields(instance);const init=module.form?this.formProcedure(instance,'initialize'):module.procedures.get('class_initialize');if(init)await this.callProcedure(instance,init,[]);return instance;}throw new VBError(`ActiveX component cannot create object in browser runtime: ${name}`,429);}
   /** Adapt one public JavaScript member back into a source value. Unknown
    * numeric adapters are Double; only documented built-ins receive a subtype. */
   nativeScalar(object,name,value){
@@ -304,6 +313,7 @@ export class VirtualMachine extends Signal {
     const localProc=frame.module.procedures.get(key);if(localProc)return {__procedure:localProc,instance:frame.instance};
     const property=frame.module.procedures.get(key+':get');if(property)return await this.callProcedure(frame.instance,property,[],frame,true);
     if(frame.instance.formObject&&!(String(name).endsWith('$')&&this.library.has(key+'$'))&&this.hasMember(frame.instance.formObject,name))return this.nativeMemberScalar(frame.instance.formObject,name);
+    if(frame.instance.hostObject&&automationHasMember(frame.instance.hostObject,name))return automationMember(frame.instance.hostObject,name,true);
     const constant=frame.module.importedConstantBindings?.get(key);if(constant){if(constant.ambiguous)throw new VBError('Ambiguous constant: '+name,1002);return constant.scalar??constant.value;}
     if(this.instances.has(key))return this.instances.get(key);
     for(const instance of this.instances.values())if(instance.module.kind==='module'){
@@ -347,7 +357,7 @@ export class VirtualMachine extends Signal {
     if(object?.__vbEnum){const key=lower(name);if(!Object.hasOwn(object.values,key))throw new VBError('Enum member not found: '+name,438);return tagScalar(object.values[key],'long');}
     if(object?.__vbInterface){const members=object.target.module.interfaceBindings[object.interfaceName].members,key=lower(name);const value=this.interfaceProcedure(object,name,members[key]?null:'get');return value.__signature.kind==='property'&&!value.__signature.params.length?this.callProcedure(value.instance,value.__procedure,[],frame,true):value;}
     this.assertVisible(object,name,frame);
-    if(object?.__vbInstance){const key=lower(name);if(object.fields.has(key))return readScalar(object.fields.get(key));const proc=object.module.procedures.get(key);if(proc)return {__procedure:proc,instance:object};const property=object.module.procedures.get(key+':get');if(property){if(property.scope==='private'&&object.module!==frame?.module)throw new VBError('Property get is not accessible',438);return property.params.length?{__procedure:property,instance:object}:this.callProcedure(object,property,[],frame,true);}if(object.formObject){if(key==='show')return {__native:(modal=0)=>this.showForm(object,truth(modal)),receiver:this};if(key==='hide')return {__native:()=>object.formObject.Hide(),receiver:this};return this.nativeMemberScalar(object.formObject,name);}throw new VBError(`Method or data member not found: ${name}`,438);}
+    if(object?.__vbInstance){const key=lower(name);if(object.fields.has(key))return readScalar(object.fields.get(key));const proc=object.module.procedures.get(key);if(proc)return {__procedure:proc,instance:object};const property=object.module.procedures.get(key+':get');if(property){if(property.scope==='private'&&object.module!==frame?.module)throw new VBError('Property get is not accessible',438);return property.params.length?{__procedure:property,instance:object}:this.callProcedure(object,property,[],frame,true);}if(object.hostObject)return automationMember(object.hostObject,name,true);if(object.formObject){if(key==='show')return {__native:(modal=0)=>this.showForm(object,truth(modal)),receiver:this};if(key==='hide')return {__native:()=>object.formObject.Hide(),receiver:this};return this.nativeMemberScalar(object.formObject,name);}throw new VBError(`Method or data member not found: ${name}`,438);}
     if(object?.__fields){const field=recordField(object,name);if(field){inheritArrayOwners(object,field);const value=await readScalar(field);return value?.__fields||value instanceof VBArray?inheritArrayOwners(object,value):value;}}
     return this.nativeMemberScalar(object,name);
   }
@@ -452,6 +462,7 @@ export class VirtualMachine extends Signal {
       if(cell){if(!objectSet){const value=await cell.get();if(value?.__control)return value.defaultRef();if(hasDataDefault(value))return new Ref(()=>value.Value,v=>{value.Value=v;});if(isAutomationObject(value))return automationReference(value,automationDefaultName(value));const instance=objectIdentity(value),name=value?.__vbInterface?instance.module.interfaceBindings[value.interfaceName]?.defaultMember:instance?.module?.defaultMember;if(instance?.__vbInstance&&name)return this.memberReference(value,name,frame);}return cell;}
       if(frame.proc.constantBindings?.has(key)||frame.module.constantBindings?.has(key)||frame.module.globalEnumMembers?.has(key))throw new VBError('Assignment to constant not permitted',500);
       const property=await propertyReference(this,frame.instance,node.name,[],frame,objectSet);if(property)return property;
+      if(frame.instance.hostObject&&automationHasMember(frame.instance.hostObject,node.name))return automationReference(frame.instance.hostObject,node.name,[],objectSet);
       if(frame.instance.formObject&&this.hasMember(frame.instance.formObject,node.name))return this.memberReference(frame.instance.formObject,node.name,frame);
       if(frame.module.optionExplicit)throw new VBError(`Variable not defined: ${node.name}`,500);
       cell=new Cell(defaultIdentifierType(node.name,frame.module.defaultTypes));frame.locals.set(key,cell);return cell;
@@ -485,7 +496,7 @@ export class VirtualMachine extends Signal {
         const object=receiver;const name=lower(node.callee.name);
         if(isAutomationObject(object))return automationReference(object,node.callee.name,args,objectSet);
         if(object?.__vbInterface){const member=this.interfaceProcedure(object,node.callee.name,objectSet?'set':'let');return new Ref(()=>this.callExpression(node,frame),v=>this.callProcedure(member.instance,member.__procedure,[...args,v],frame));}
-        if(object?.__vbInstance){const proc=object.module.procedures.get(name+':let')||object.module.procedures.get(name+':set');if(proc){if(proc.scope==='private'&&object.module!==frame?.module)throw new VBError('Property assignment is not accessible',438);return new Ref(()=>this.getMemberScalar(object,node.callee.name,frame),v=>this.callProcedure(object,proc,[...args,v],frame));}}
+        if(object?.__vbInstance){const proc=object.module.procedures.get(name+':let')||object.module.procedures.get(name+':set');if(proc){if(proc.scope==='private'&&object.module!==frame?.module)throw new VBError('Property assignment is not accessible',438);return new Ref(()=>this.getMemberScalar(object,node.callee.name,frame),v=>this.callProcedure(object,proc,[...args,v],frame));}if(object.hostObject)return automationReference(object.hostObject,node.callee.name,args,objectSet);}
         if(object?.setIndexed)return new Ref(()=>object[node.callee.name](...args.map(unbox)),value=>object.setIndexed(node.callee.name,args.map(unbox),unbox(value)));
       }
       if(target&&typeof target.setItem==='function')return new Ref(()=>target.Item(...args.map(unbox)),v=>target.setItem(...args.map(unbox),unbox(v)));
@@ -498,7 +509,7 @@ export class VirtualMachine extends Signal {
     const property=await propertyReference(this,object,name,[],frame,objectSet);if(property)return property;
     if(object?.__vbInterface){const member=this.interfaceProcedure(object,name,objectSet?'set':'let');return new Ref(()=>this.getMemberScalar(object,name,frame),v=>this.callProcedure(member.instance,member.__procedure,[v],frame));}
     this.assertVisible(object,name,frame);
-    if(object?.__vbInstance){const key=lower(name);if(object.fields.has(key))return object.fields.get(key);const setter=object.module.procedures.get(key+':let')||object.module.procedures.get(key+':set');if(setter){if(setter.scope==='private'&&object.module!==frame?.module)throw new VBError('Property assignment is not accessible',438);return new Ref(()=>this.getMemberScalar(object,name,frame),v=>this.callProcedure(object,setter,[v],frame));}if(object.formObject)return this.memberReference(object.formObject,name,frame);throw new VBError(`Method or data member not found: ${name}`,438);}
+    if(object?.__vbInstance){const key=lower(name);if(object.fields.has(key))return object.fields.get(key);const setter=object.module.procedures.get(key+':let')||object.module.procedures.get(key+':set');if(setter){if(setter.scope==='private'&&object.module!==frame?.module)throw new VBError('Property assignment is not accessible',438);return new Ref(()=>this.getMemberScalar(object,name,frame),v=>this.callProcedure(object,setter,[v],frame));}if(object.hostObject)return automationReference(object.hostObject,name,[],objectSet);if(object.formObject)return this.memberReference(object.formObject,name,frame);throw new VBError(`Method or data member not found: ${name}`,438);}
     if(object?.__fields){const field=recordField(object,name);if(field){const ref=inheritArrayOwners(object,field);frame.activeArrayLeases?.reference(ref);return ref;}}
     const key=this.nativeKey(object,name);if(key===null){if(Object.getPrototypeOf(object)===Object.prototype){object[name]=undefined;return new Ref(()=>object[name],v=>object[name]=v);}throw new VBError(`Property not found: ${name}`,438);}return new Ref(()=>object[key],v=>{object[key]=unbox(v);return unbox(v);},'Variant',null,()=>this.nativeScalar(object,name,object[key]));
   }
@@ -541,7 +552,7 @@ export class VirtualMachine extends Signal {
     const leases=new ArrayLeaseScope(),copyBack=[];
     try {
     for(let i=0;i<proc.params.length;i++)if(proc.params[i].byRef&&!proc.params[i].paramArray&&args[i]?.ref)leases.reference(args[i].ref);
-    if(proc.external){const value=await this.debugAwait(this.win32.invoke(proc,args.map(a=>a?.ref?a:a?.__win32ByVal?{...a,value:unbox(a.value)}:unbox(a))));return scalarReturn?storageScalar(value,proc.storageReturnType||proc.returnType||'Variant'):value;}
+    if(proc.external){if(['vba6','vba7'].includes(this.program.settings?.dialect))throw new VBError('External Declare calls are not available in the VBA runtime',70);const value=await this.debugAwait(this.win32.invoke(proc,args.map(a=>a?.ref?a:a?.__win32ByVal?{...a,value:unbox(a.value)}:unbox(a))));return scalarReturn?storageScalar(value,proc.storageReturnType||proc.returnType||'Variant'):value;}
     if(this.stack.length>=this.options.maxCallDepth)throw new VBError('Out of stack space',28);
     const frame=this.makeFrame(instance,proc);frame.caller=caller;if(proc.returnArray)frame.result=createArrayCell(proc.storageReturnType||proc.returnType,await this.createArray([],proc.storageReturnType||proc.returnType,frame),this.recordDefinition(proc.returnType,frame.module)?.identity);else if(this.recordSchema(proc.returnType,frame.module))frame.result=new Cell(proc.returnType,await this.createRecord(proc.returnType,frame));
     if(args.length>proc.params.length&&!proc.params.at(-1)?.paramArray)throw new VBError(`Wrong number of arguments to ${proc.name}`,450);

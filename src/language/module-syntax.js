@@ -17,7 +17,7 @@ function libraryString(cursor,label) {
 
 /** Module-only headers, using the same opaque tokens and parameter grammar as
  * ordinary procedures. No declaration loads a DLL or constructs a host object. */
-export function parseModuleHeader(text,defaultTypes={}) {
+export function parseModuleHeader(text,defaultTypes={},dialect='vb6') {
   if(!/^(?:(?:Public|Private)\s+)?(?:Declare|Enum|Type|Event|Implements)\b/i.test(text))return null;
   const p=new DeclarationCursor(text);
   const explicitScope=p.match('private')?'private':p.match('public')?'public':null,scope=explicitScope||'public';
@@ -35,7 +35,8 @@ export function parseModuleHeader(text,defaultTypes={}) {
     return {kind,name,scope,params};
   }
   p.expect('declare');
-  if(p.match('ptrsafe'))p.fail('PtrSafe is a VBA7 extension, not a VB6 Declare modifier');
+  const ptrSafe=p.match('ptrsafe');
+  if(ptrSafe&&dialect!=='vba7')p.fail('PtrSafe requires the VBA7 profile');
   const procedureKind=p.match('function')?'function':p.match('sub')?'sub':null;
   if(!procedureKind)p.fail('Expected Function or Sub in Declare');
   const name=p.name();p.expect('lib');const library=libraryString(p,'Lib');
@@ -47,7 +48,7 @@ export function parseModuleHeader(text,defaultTypes={}) {
   if(procedureKind==='sub'&&(explicit||SUFFIX.test(name)))p.fail('Declare Sub cannot specify a return type');
   const params=parseParameters(args||'',defaultTypes,{allowAny:true});
   if(params.some(a=>a.optional||a.paramArray||a.autoNew))p.fail('Declare parameters cannot be Optional, ParamArray or As New');
-  return {kind:'declare',name,procedureKind,scope,params,returnType,external:{library,entry:alias||name.replace(SUFFIX,'')}};
+  return {kind:'declare',name,procedureKind,scope,params,returnType,external:{library,entry:alias||name.replace(SUFFIX,''),...(ptrSafe?{ptrSafe:true}:{})}};
 }
 
 /** Enum values retain expression trees for the shared checked constant binder. */

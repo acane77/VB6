@@ -69,6 +69,7 @@ export function createLibrary(vm) {
     ...settingsLibrary(vm),
     Beep:()=>vm.host.beep?.(),Environ:()=>'',Command:()=>'',Shell:()=>{throw new VBError('Launching native executables is not permitted in the browser runtime',453);},
   };
+  if(vm.program.settings?.dialect==='vba7')functions.CLngPtr=functions.CLng;
   const map=new Map(Object.entries({...VB_CONSTANTS,...(vm.program.settings?.anchoring===true?LAYOUT_CONSTANTS:{})}).map(([k,v])=>[lower(k),v]));
   for(const [name,fn]of Object.entries(functions)){if(name in BUILTIN_SIGNATURES)fn.vbParams=signatureParameters(BUILTIN_SIGNATURES[name]);if(['IsObject','IsMissing','IsArray','IsError','IsEmpty','IsNull','TypeName','VarType','CallByName'].includes(name))fn.vbRawArgs=true;map.set(lower(name),fn);}
   functions.CallByName.vbParams=[{name:'object'},{name:'procname'},{name:'calltype'}];functions.CallByName.vbVariadic=true;

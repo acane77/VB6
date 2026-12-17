@@ -35,7 +35,7 @@ export class RecordTypeIndex {
     }
     if(this.enums.get(from)?.has(key))return null;
     const module=this.modules.get(key);
-    if(module)return module.kind==='class'||module.kind==='form'||module.form?null:'Module name cannot be used as a type: '+name;
+    if(module)return module.kind==='class'||module.kind==='document'||module.kind==='form'||module.form?null:'Module name cannot be used as a type: '+name;
     if(this.public.has(key))return 'Ambiguous user-defined type: '+name;
     return this.hidden.has(key)?'User-defined type is not accessible: '+name:null;
   }

@@ -1,3 +1,4 @@
+import {languageProfile} from './language-profile.js';
 import {preprocess} from '../language/conditional.js';
 import {addDefaultTypes,defaultIdentifierType} from '../language/default-types.js';
 import {IDENTIFIER,TYPE_NAME,sourceStatements,splitArguments,symbolKey,maskSource,conditionalStatementBodies} from './source-context.js';
@@ -28,7 +29,7 @@ export function scanDeclarations(module) {
   const original=String(module.code||'');let source=original,conditionalError=null;
   if (/^\s*#(?:If|Const)\b/im.test(source)) {
     try {
-      const enabled=preprocess(source,module.conditionalConstants||{},module.name).split('\n');
+      const enabled=preprocess(source,languageProfile(module.settings).constants(module.conditionalConstants),module.name).split('\n');
       source=source.split('\n').map((line,i)=>enabled[i]?.trim()?line:line.replace(/[^\r]/g,' ')).join('\n');
     } catch(error) { conditionalError=error.message; }
   }

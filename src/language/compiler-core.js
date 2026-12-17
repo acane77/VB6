@@ -1,3 +1,4 @@
+import {languageProfile, applyProfileTypes} from './language-profile.js';
 import {parseGraphicsStatement} from './graphics-statements.js';
 import {validateRecordDeclarations} from './record-resolution.js';
 import {parseRedimDeclarations} from './redim-semantics.js';
@@ -147,7 +148,8 @@ class ProcedureCompiler {
 
 export function compileModule(input) {
   const module={name:input.name,kind:input.kind||'module',interfaces:[],defaultTypes:{},defaultMember:null,attributes:[...(input.attributes||[])],optionExplicit:false,optionBase:0,optionCompare:'binary',declarations:[],procedures:new Map(),enums:Object.create(null),types:Object.create(null),typeScopes:Object.create(null),diagnostics:[],source:input.code||'',form:input.form||null,layoutBindings:input.layoutBindings||layoutBindingSnapshot(input)};
-  const allLines=logicalLines(preprocess(module.source,input.conditionalConstants||{},module.name),{preserveContinuations:true});
+  const profile=languageProfile(input.settings);
+  const allLines=logicalLines(preprocess(module.source,profile.constants(input.conditionalConstants),module.name),{preserveContinuations:true});
   const lines=allLines.filter(e=>{if(/^Attribute\s+/i.test(e.text)){module.attributes.push(e.text);return false;}return true;});let current=null,body=[],enumState=null,typeState=null;
   const typeNames=new Set();
   for(const entry of lines){let {text,line}=entry,m;
@@ -175,8 +177,8 @@ export function compileModule(input) {
       const header=parseProcedureHeader(text,module.defaultTypes);if(header){if(header.scope==='friend'&&module.kind==='module')throw new VBError('Friend procedures are valid only in object modules',1002);current={...header,line,source:module.name};continue;}
       if((m=text.match(/^(?:(Public|Private|Global)\s+)?Const\s+(.+)$/i))){module.declarations.push(...parseDeclarations(m[2],true,module.defaultTypes).map(d=>({...d,line,scope:lower(m[1]||'private')})));continue;}
       if((m=text.match(/^(?:Public|Private|Global|Dim)\s+(.+)$/i))){if(/^(Enum|Type|Event|Declare)\b/i.test(m[1])){/* handled below */}else{module.declarations.push(...parseDeclarations(m[1],false,module.defaultTypes).map(d=>{if(d.withEvents&&module.kind==='module')throw new VBError('WithEvents is valid only in class and form modules',1002);return {...d,line,scope:/^(Public|Global)\b/i.test(text)?'public':'private'};}));continue;}}
-      if(/^Option\s+Private\s+Module$/i.test(text))continue;
-      const definition=parseModuleHeader(text,module.defaultTypes);
+      if(/^Option\s+Private\s+Module$/i.test(text)){module.optionPrivate=true;continue;}
+      const definition=parseModuleHeader(text,module.defaultTypes,profile.dialect);
       if(definition){
         const key=lower(definition.name);
         if(definition.kind==='implements'){
@@ -213,12 +215,13 @@ export function compileModule(input) {
       module.defaultMember=key;
     }
   }
+  applyProfileTypes(module,profile);
   return module;
 }
 export function compileProject(project,{retainSyntax=false}={}) {
   const modules=new Map(),diagnostics=[];
   try{validateLayout(project,false);}catch(error){diagnostics.push({severity:'error',message:error.message,number:error.number||380,source:error.source||project.name,line:1,column:1});}
-  for(const input of project.modules||[]){try{const module=compileModule({...input,retainSyntax,conditionalConstants:project.settings?.conditionalConstants||{}});const key=lower(module.name);if(modules.has(key))throw new VBError(`Duplicate module name: ${module.name}`,1002,module.name,1);modules.set(key,module);}catch(error){diagnostics.push({severity:'error',message:error.message,number:error.number||1002,source:error.source||input.name,line:error.line||1,column:error.column||1});}}
+  for(const input of project.modules||[]){try{const module=compileModule({...input,retainSyntax,settings:project.settings,conditionalConstants:project.settings?.conditionalConstants||{}});const key=lower(module.name);if(modules.has(key))throw new VBError(`Duplicate module name: ${module.name}`,1002,module.name,1);modules.set(key,module);}catch(error){diagnostics.push({severity:'error',message:error.message,number:error.number||1002,source:error.source||input.name,line:error.line||1,column:error.column||1});}}
   diagnostics.push(...validateCompiledModules(modules,project.settings));
   return {name:project.name,startup:project.startup,modules,diagnostics,valid:!diagnostics.length,settings:project.settings||{},sourceProject:project};
 }
